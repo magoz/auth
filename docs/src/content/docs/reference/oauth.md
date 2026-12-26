@@ -209,9 +209,16 @@ call `Service.revoke(grantId)` when policy requires it.
 A client that loses a refresh response holds only the consumed token, so its next
 attempt revokes the grant and its user must connect again. Set `refreshRetry: true`
 to answer that attempt with the same replacement refresh token until a token from
-the lost response is first used. Until then the previous access token stays valid
-and a copied refresh token gets the same answer. Clients must still keep one refresh
-in flight. Upgrade every server replica before enabling it.
+the lost response is first used. Until then the previous access token stays valid.
+Each repeat runs `Authorization` again and applies its decision.
+
+This weakens [refresh token replay detection](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2):
+a copied refresh token gets the same answer as the client, so its use can go unnoticed
+for up to two rotations. Repeating the previous token in a third successive rotation
+revokes the grant. Clients must still keep one refresh in flight.
+
+Upgrade every server replica before enabling it. Versions without `refreshRetry` revoke
+grants refreshed with it. Before downgrading, set it to `false` and let clients refresh once.
 
 Credentials are delivered after confirmed commits. An uncertain issuance outcome
 requires a new authorization flow. Exclude credentials and authorization/callback

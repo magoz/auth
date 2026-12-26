@@ -1417,8 +1417,13 @@ it.effect("code-only clients receive access without a refresh token", () =>
   ),
 );
 
-const authorized = (authorize: Parameters<typeof server.Authorization.of>[0]["authorize"]) =>
-  harness().pipe(Layer.provide(Layer.succeed(server.Authorization, { authorize })));
+const authorized = (
+  authorize: Parameters<typeof server.Authorization.of>[0]["authorize"],
+  options: OAuthServer.Options = config,
+) =>
+  harness(undefined, options).pipe(
+    Layer.provide(Layer.succeed(server.Authorization, { authorize })),
+  );
 
 it.effect("Authorization sets claims at code exchange and recomputes them at each refresh", () => {
   const calls: Array<{
@@ -1625,6 +1630,73 @@ it.effect("refreshRetry gives concurrent refreshes one refresh token", () =>
     yield* refreshed(service, all[0].refresh_token);
   }).pipe(Effect.provide(harness(undefined, retryConfig))),
 );
+
+// A copied token can only follow its client by repeating the previous token at every rotation.
+it.effect("refreshRetry revokes a grant repeated in three successive rotations", () =>
+  Effect.gen(function* () {
+    const { service, tokens } = yield* issue();
+    let client = tokens;
+    let copied = tokens.refresh_token;
+
+    for (let rotation = 0; rotation < 2; rotation++) {
+      const ahead = yield* refreshed(service, copied);
+
+      client = yield* refreshed(service, client.refresh_token);
+      yield* service.verify(Redacted.make(client.access_token));
+      yield* service.verify(Redacted.make(ahead.access_token));
+      copied = ahead.refresh_token;
+    }
+
+    const ahead = yield* refreshed(service, copied);
+
+    yield* refused(service, client.refresh_token);
+    yield* refused(service, ahead.refresh_token);
+    expect(
+      Exit.isFailure(yield* Effect.exit(service.verify(Redacted.make(ahead.access_token)))),
+    ).toBe(true);
+  }).pipe(Effect.provide(harness(undefined, retryConfig))),
+);
+
+it.effect("refreshRetry keeps a grant whose lost responses are not successive", () =>
+  Effect.gen(function* () {
+    const { service, tokens } = yield* issue();
+    let current = tokens.refresh_token;
+
+    for (const lost of [true, true, false, true, true, false]) {
+      if (lost) {
+        // Repeats within one rotation count once.
+        yield* refreshed(service, current);
+        yield* refreshed(service, current);
+      }
+      current = (yield* refreshed(service, current)).refresh_token;
+    }
+  }).pipe(Effect.provide(harness(undefined, retryConfig))),
+);
+
+it.effect("refreshRetry applies the current Authorization decision to a repeated response", () => {
+  let decision: {
+    scopes: readonly [typeof Read, ...Array<typeof Write>];
+    claims?: { role: string };
+  } = { scopes: [Read, Write], claims: { role: "editor" } };
+
+  return Effect.gen(function* () {
+    const { service, tokens } = yield* issue("alice", "read write");
+    const lost = yield* refreshed(service, tokens.refresh_token);
+
+    decision = { scopes: [Read] };
+    const repeated = yield* refreshed(service, tokens.refresh_token);
+
+    expect(repeated.refresh_token).toBe(lost.refresh_token);
+    expect(repeated.scope).toBe("read");
+
+    for (const token of [repeated.access_token, lost.access_token]) {
+      const access = yield* service.verify(Redacted.make(token));
+
+      expect(access.scopes).toEqual(["read"]);
+      expect(access.claims).toBeUndefined();
+    }
+  }).pipe(Effect.provide(authorized(() => Effect.succeed(decision), retryConfig)));
+});
 
 it.effect("refreshRetry recovers from an unknown rotation commit and not after revocation", () => {
   let failures = 0;

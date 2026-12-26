@@ -108,8 +108,18 @@ export interface ServerBinding<
   >;
 }
 
-/** A concurrent write won; internal to one token request. */
+/** A concurrent write won; internal to one request. */
 class Contended extends Schema.TaggedError<Contended>()("OAuthServerContended", {}) {}
+
+/** Judge the token again against the state another request committed first. */
+const retryContended = <A, E, R>(effect: Effect.Effect<A, E | Contended, R>) =>
+  effect.pipe(
+    Effect.retry({ times: 5, while: Schema.is(Contended) }),
+    Effect.catchIf(Schema.is(Contended), () => Effect.fail(Unavailable.make({}))),
+  );
+
+/** Lost responses are rare; a copied refresh token repeats at every rotation. */
+const maximumRepeatedRotations = 3;
 
 const now = DateTime.now.pipe(Effect.map(DateTime.toEpochMillis));
 
@@ -280,7 +290,8 @@ export interface Options {
   readonly keys: SigningKeyring;
   /** Let a client that lost a refresh response repeat the request. The previous refresh token
    * returns the same replacement until a token from that response is first used; any later
-   * use revokes the grant. Defaults to false: every reuse revokes the grant.
+   * use revokes the grant, and so do repeats in three successive rotations. Defaults to
+   * false: every reuse revokes the grant.
    */
   readonly refreshRetry?: boolean;
 }
@@ -690,20 +701,22 @@ const makeServer = <
         const issuedVersion = (record: Record<Subject>) =>
           record.rotation?.current ?? record.version;
 
-        /** The first use of a new token proves its response arrived: end the retry period.
-         * Losing this write to a rotation, revocation or another first use needs no repeat.
-         */
+        /** The first use of a new token proves its response arrived: end the retry period. */
         const settleRotation = Effect.fnUntraced(function* (
           grantId: string,
           record: Record<Subject>,
         ) {
           if (record.rotation?.previous === undefined) return;
+          const { previous: _previous, ...rotation } = record.rotation;
 
-          yield* store.compareAndSet(namespace, grantId, record.version, {
-            ...record,
-            version: yield* random,
-            rotation: { current: record.rotation.current },
-          });
+          if (
+            !(yield* store.compareAndSet(namespace, grantId, record.version, {
+              ...record,
+              version: yield* random,
+              rotation,
+            }))
+          )
+            return yield* Contended.make({});
         });
 
         const approve = Effect.fnUntraced(function* (
@@ -778,7 +791,7 @@ const makeServer = <
             scopes: record.authorization.scopes,
             ...(record.claims === undefined ? {} : { claims: record.claims }),
           }).pipe(Effect.mapError(() => InvalidToken.make({})));
-        });
+        }, retryContended);
 
         const handle = Effect.fn("OAuthServer.handle")(
           function* (
@@ -1287,14 +1300,13 @@ const makeServer = <
                     return yield* reject("invalid_grant");
                 }
 
-                const retried =
-                  config.refreshRetry &&
-                  expected === "refresh" &&
-                  record.status === "Active" &&
-                  record.rotation?.previous === token.version;
+                const retrying = config.refreshRetry && expected === "refresh";
+                const streak = record.rotation?.streak ?? 0;
+                const repeated = retrying && record.rotation?.previous === token.version;
 
                 if (
-                  (!retried && issuedVersion(record) !== token.version) ||
+                  (!repeated && issuedVersion(record) !== token.version) ||
+                  (repeated && streak + 1 >= maximumRepeatedRotations) ||
                   record.status !== (expected === "code" ? "Code" : "Active")
                 ) {
                   // A valid consumed credential identifies a compromised grant family.
@@ -1350,31 +1362,35 @@ const makeServer = <
 
                 const version = yield* random;
 
-                const next: Record<Subject> = retried
-                  ? record
-                  : {
-                      status: "Active",
-                      version,
-                      ...(config.refreshRetry && expected === "refresh"
-                        ? { rotation: { current: version, previous: token.version } }
-                        : {}),
-                      authorization: { ...record.authorization, scopes: granted },
-                      subjectId: record.subjectId,
-                      ...(record.authentication === undefined
-                        ? {}
-                        : { authentication: record.authentication }),
-                      ...(decision.claims === undefined ? {} : { claims: decision.claims }),
-                      expiresAtMillis:
-                        expected === "code"
-                          ? Math.min(
-                              time +
-                                (refreshEnabled
-                                  ? 30 * 86400_000
-                                  : config.accessTokenLifetimeMillis),
-                              record.authentication?.expiresAtMillis ?? Infinity,
-                            )
-                          : record.expiresAtMillis,
-                    };
+                // A repeat reissues the current generation under the current decision.
+                const rotation =
+                  repeated && record.rotation !== undefined
+                    ? { ...record.rotation, repeated: true as const }
+                    : {
+                        current: version,
+                        previous: token.version,
+                        ...(record.rotation?.repeated ? { streak: streak + 1 } : {}),
+                      };
+
+                const next: Record<Subject> = {
+                  status: "Active",
+                  version,
+                  ...(retrying ? { rotation } : {}),
+                  authorization: { ...record.authorization, scopes: granted },
+                  subjectId: record.subjectId,
+                  ...(record.authentication === undefined
+                    ? {}
+                    : { authentication: record.authentication }),
+                  ...(decision.claims === undefined ? {} : { claims: decision.claims }),
+                  expiresAtMillis:
+                    expected === "code"
+                      ? Math.min(
+                          time +
+                            (refreshEnabled ? 30 * 86400_000 : config.accessTokenLifetimeMillis),
+                          record.authentication?.expiresAtMillis ?? Infinity,
+                        )
+                      : record.expiresAtMillis,
+                };
 
                 const accessExpiry = Math.min(
                   time + config.accessTokenLifetimeMillis,
@@ -1467,12 +1483,8 @@ const makeServer = <
                 }
 
                 // Sign locally before the only commit; deliver credentials only after confirmation.
-                // A retry repeats what an earlier commit already issued.
-                if (config.refreshRetry && expected === "refresh") {
-                  if (
-                    !retried &&
-                    !(yield* store.compareAndSet(namespace, token.grantId, record.version, next))
-                  )
+                if (retrying) {
+                  if (!(yield* store.compareAndSet(namespace, token.grantId, record.version, next)))
                     return yield* Contended.make({});
                 } else
                   yield* commit(token.grantId, record, next).pipe(
@@ -1503,17 +1515,12 @@ const makeServer = <
                     expires_in: Math.floor((accessExpiry - time) / 1000),
                     ...(refresh === undefined ? {} : { refresh_token: Redacted.value(refresh) }),
                     ...(idToken === undefined ? {} : { id_token: Redacted.value(idToken) }),
-                    scope: next.authorization.scopes.join(" "),
+                    scope: granted.join(" "),
                   }),
                 );
               });
 
-              // Another request changed the grant first: judge this token against the new state.
-              // One generation changes at most twice, by its first use and its rotation.
-              return yield* redeem().pipe(
-                Effect.retry({ times: 3, while: Schema.is(Contended) }),
-                Effect.catchTag("OAuthServerContended", () => Effect.fail(Unavailable.make({}))),
-              );
+              return yield* retryContended(redeem());
             }
             if (web.method === "POST" && url.pathname === paths.revoke) {
               const input = yield* form(request);
