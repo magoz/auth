@@ -31,6 +31,7 @@ Provide these to `oauth.layer`:
 | `clientMetadata`      | Optional `{ allowedOrigins }` policy for metadata and JWKS discovery |
 | `loginPath`           | Login route that returns to `oauth.paths.authorize`                  |
 | `keys`                | Signing keyring; use separate random material from session keys      |
+| `grantLifetimeMillis` | Optional grant lifetime with refresh; 30 days by default             |
 | `refreshRetry`        | `false` by default; let clients repeat a lost refresh response       |
 | `oauth.Identity`      | Verify the current application session                               |
 | `oauth.Clients`       | Optional client registrations from your storage                      |
@@ -219,6 +220,10 @@ revokes the grant. Clients must still keep one refresh in flight.
 
 Upgrade every server replica before enabling it. Versions without `refreshRetry` revoke
 grants refreshed with it. Before downgrading, set it to `false` and let clients refresh once.
+
+Set `grantLifetimeMillis`, up to 365 days, to change how long users stay connected. A
+longer grant also keeps a stolen refresh token useful for longer, so let users revoke
+their grants.
 
 Credentials are delivered after confirmed commits. An uncertain issuance outcome
 requires a new authorization flow. Exclude credentials and authorization/callback

@@ -288,6 +288,11 @@ export interface Options {
   /** Login must return to paths.authorize. Pending authorization stays in a private cookie. */
   readonly loginPath: string;
   readonly keys: SigningKeyring;
+  /**
+   * How long a grant with refresh lasts from its code exchange; refresh does not extend it.
+   * Defaults to 30 days; accepts one second through 365 days.
+   */
+  readonly grantLifetimeMillis?: number;
   /** Let a client that lost a refresh response repeat the request. The previous refresh token
    * returns the same replacement until a token from that response is first used; any later
    * use revokes the grant, and so do repeats in three successive rotations. Defaults to
@@ -298,7 +303,7 @@ export interface Options {
 
 export interface OpenIdOptions extends Omit<
   Options,
-  "resource" | "clientMetadata" | "refreshRetry"
+  "resource" | "clientMetadata" | "grantLifetimeMillis" | "refreshRetry"
 > {
   readonly identityKeys: IdentitySigningKeys;
   /** Explicit audience for application access. Defaults to this server's UserInfo endpoint. */
@@ -483,6 +488,9 @@ const makeServer = <
             accessTokenLifetimeMillis: Schema.Int.check(
               Schema.isBetween({ minimum: 1000, maximum: 600000 }),
             ),
+            grantLifetimeMillis: Schema.Int.check(
+              Schema.isBetween({ minimum: 1000, maximum: 365 * 86_400_000 }),
+            ),
             refreshTokens: Schema.Boolean,
             refreshRetry: Schema.Boolean,
           }),
@@ -493,6 +501,7 @@ const makeServer = <
           scopes,
           accessTokenFormat: options.accessTokenFormat ?? "opaque",
           accessTokenLifetimeMillis: options.accessTokenLifetimeMillis ?? 600_000,
+          grantLifetimeMillis: options.grantLifetimeMillis ?? 30 * 86_400_000,
           refreshTokens: options.refreshTokens ?? false,
           refreshRetry: options.refreshRetry ?? false,
           clients: options.clients.map((client) => ({
@@ -1386,7 +1395,9 @@ const makeServer = <
                     expected === "code"
                       ? Math.min(
                           time +
-                            (refreshEnabled ? 30 * 86400_000 : config.accessTokenLifetimeMillis),
+                            (refreshEnabled
+                              ? config.grantLifetimeMillis
+                              : config.accessTokenLifetimeMillis),
                           record.authentication?.expiresAtMillis ?? Infinity,
                         )
                       : record.expiresAtMillis,
