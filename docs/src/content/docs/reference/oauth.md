@@ -206,8 +206,9 @@ clients serialize refresh and replace the token pair. Reusing a consumed code or
 refresh token revokes its grant. Logout is separate; trusted application code can
 call `Service.revoke(grantId)` when policy requires it.
 
-Set `grantLifetimeMillis` to change how long users stay connected. A longer grant also
-keeps a stolen refresh token useful for longer, so let users revoke their grants.
+Set `grantLifetimeMillis`, up to 365 days, to change how long users stay connected. A
+longer grant also keeps a stolen refresh token useful for longer, so let users revoke
+their grants.
 
 Credentials are delivered after confirmed commits. An uncertain issuance outcome
 requires a new authorization flow. Exclude credentials and authorization/callback

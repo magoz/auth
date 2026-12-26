@@ -277,7 +277,7 @@ export interface Options {
   readonly keys: SigningKeyring;
   /**
    * How long a grant with refresh lasts from its code exchange; refresh does not extend it.
-   * Defaults to 30 days; accepts one second through 100 years.
+   * Defaults to 30 days; accepts one second through 365 days.
    */
   readonly grantLifetimeMillis?: number;
 }
@@ -470,7 +470,7 @@ const makeServer = <
               Schema.isBetween({ minimum: 1000, maximum: 600000 }),
             ),
             grantLifetimeMillis: Schema.Int.check(
-              Schema.isBetween({ minimum: 1000, maximum: 100 * 365 * 86_400_000 }),
+              Schema.isBetween({ minimum: 1000, maximum: 365 * 86_400_000 }),
             ),
             refreshTokens: Schema.Boolean,
           }),
