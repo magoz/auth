@@ -113,9 +113,9 @@ endpoint, and its `jti` is unique for that client. Assertions expire within five
 minutes and are limited to 8 KiB. Supported algorithms are RS256, PS256, ES256, and
 EdDSA. Retain old public keys through the JWKS cache interval when rotating them.
 
-Each assertion is single-use across server instances. A lost acknowledgment needs
-a fresh assertion; an uncertain token-issuance outcome still requires a new
-authorization flow.
+Each assertion is single-use across server instances, so a lost acknowledgment needs a
+fresh one. With [`refreshRetry`](#token-lifecycle-and-storage), repeat an uncertain refresh
+with a fresh assertion; any other uncertain token issuance requires a new authorization flow.
 
 ### Authorizing token issuance
 
@@ -208,27 +208,25 @@ refresh token revokes its grant. Logout is separate; trusted application code ca
 call `Service.revoke(grantId)` when policy requires it.
 
 A client that loses a refresh response holds only the consumed token, so its next
-attempt revokes the grant and its user must connect again. Set `refreshRetry: true`
-to answer that attempt with the same replacement refresh token until a token from
-the lost response is first used. Until then the previous access token stays valid.
-Each repeat runs `Authorization` again and applies its decision.
+attempt revokes the grant and its user must connect again. With `refreshRetry: true`,
+that attempt returns the same replacement refresh token until a token from the lost
+response is first used. Until then the previous access token stays valid. Each repeat
+runs `Authorization` again and applies its decision.
 
 This weakens [refresh token replay detection](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2):
 a copied refresh token gets the same answer as the client, so its use can go unnoticed
 for up to two rotations. Repeating the previous token in a third successive rotation
 revokes the grant. Clients must still keep one refresh in flight.
 
-Upgrade every server replica before enabling it. Versions without `refreshRetry` revoke
-grants refreshed with it. Before downgrading, set it to `false` and let clients refresh once.
-
 Set `grantLifetimeMillis`, up to 365 days, to change how long users stay connected. A
 longer grant also keeps a stolen refresh token useful for longer, so let users revoke
 their grants.
 
-Credentials are delivered after confirmed commits. An uncertain issuance outcome
-requires a new authorization flow. Exclude credentials and authorization/callback
-URLs from logs and traces. HTTP operations have a 30-second cooperative deadline;
-form bodies are limited to 16 KiB.
+Credentials are delivered after confirmed commits. When a refresh outcome is uncertain,
+clients can repeat it with `refreshRetry: true`; an uncertain code exchange, or refresh
+without that option, requires a new authorization flow. Exclude credentials and
+authorization/callback URLs from logs and traces. HTTP operations have a 30-second
+cooperative deadline; form bodies are limited to 16 KiB.
 
 See the [Strava MCP example](https://github.com/yielded-dev/auth/blob/main/examples/auth/src/strava-mcp.ts)
 for a complete server composition.
@@ -240,7 +238,8 @@ PKCE, RS256 ID tokens, JWKS, and UserInfo for registered applications. Optional
 `scopes` is an array of branded `OAuthScope` values. The standard `openid`,
 `profile`, and `email` scopes are included automatically.
 
-Supply the server options above without `clientMetadata`; `resource` is optional.
+Supply the server options above without `clientMetadata`, `grantLifetimeMillis`, or
+`refreshRetry`; `resource` is optional.
 OpenID also requires:
 
 | Input              | Purpose                                                       |
